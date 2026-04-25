@@ -1,65 +1,161 @@
-import Image from "next/image";
+"use client";
+import { useState, useCallback } from "react";
+import { ChatMessage, AgentState, TimelineEntry, AgentEvent } from "@/types";
+import { ChatPanel } from "@/components/ChatPanel";
+import { AgentBoard } from "@/components/AgentBoard";
+import { Timeline } from "@/components/Timeline";
 
 export default function Home() {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [agents, setAgents] = useState<AgentState[]>([]);
+  const [timeline, setTimeline] = useState<TimelineEntry[]>([]);
+  const [input, setInput] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+
+  const send = useCallback(async () => {
+    if (!input.trim() || isLoading) return;
+
+    const userMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: input.trim(),
+      timestamp: new Date(),
+    };
+
+    setMessages((prev) => [...prev, userMessage]);
+    setInput("");
+    setIsLoading(true);
+    setAgents([]);
+    setTimeline([]);
+
+    let assistantText = "";
+    const assistantId = crypto.randomUUID();
+
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: userMessage.content }),
+      });
+
+      const reader = res.body?.getReader();
+      const decoder = new TextDecoder();
+
+      if (!reader) return;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value, { stream: true });
+        const lines = chunk.split("\n");
+
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const raw = line.slice(6).trim();
+          if (!raw) continue;
+
+          let event: AgentEvent;
+          try { event = JSON.parse(raw); } catch { continue; }
+
+          if (event.type === "tool_start" && event.agent) {
+            const agentId = `${event.agent}-${Date.now()}`;
+            setAgents((prev) => [
+              ...prev,
+              {
+                id: agentId,
+                name: event.agent!,
+                action: event.action ?? "Working...",
+                status: "working",
+                timestamp: new Date(),
+              },
+            ]);
+          } else if (event.type === "tool_result" && event.agent) {
+            const resultPreview = (() => {
+              try {
+                const parsed = JSON.parse(event.result ?? "{}");
+                return parsed.transcript ?? parsed.status ?? event.result ?? "";
+              } catch { return event.result ?? ""; }
+            })();
+
+            setAgents((prev) =>
+              prev.map((a) =>
+                a.name === event.agent && a.status === "working"
+                  ? { ...a, status: "done", result: event.result, action: resultPreview.slice(0, 120) }
+                  : a
+              )
+            );
+
+            setTimeline((prev) => [
+              ...prev,
+              {
+                id: crypto.randomUUID(),
+                timestamp: new Date(),
+                agent: event.agent!,
+                action: "contacted",
+                outcome: resultPreview.slice(0, 100),
+                status: "success",
+              },
+            ]);
+          } else if (event.type === "text" && event.content) {
+            assistantText += event.content;
+            setMessages((prev) => {
+              const exists = prev.find((m) => m.id === assistantId);
+              if (exists) {
+                return prev.map((m) => m.id === assistantId ? { ...m, content: assistantText } : m);
+              }
+              return [...prev, { id: assistantId, role: "assistant", content: assistantText, timestamp: new Date() }];
+            });
+          } else if (event.type === "error") {
+            setMessages((prev) => [...prev, {
+              id: crypto.randomUUID(),
+              role: "assistant",
+              content: `Something went wrong: ${event.error}`,
+              timestamp: new Date(),
+            }]);
+          }
+        }
+      }
+    } catch (err) {
+      setMessages((prev) => [...prev, {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `Connection error: ${String(err)}`,
+        timestamp: new Date(),
+      }]);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [input, isLoading]);
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="h-screen bg-slate-950 flex flex-col overflow-hidden">
+      <header className="border-b border-slate-800 px-6 py-3 flex items-center gap-3 flex-shrink-0">
+        <div className="h-7 w-7 rounded-full bg-violet-600 flex items-center justify-center text-white text-xs font-bold">R</div>
+        <span className="text-white font-semibold tracking-tight">Raven</span>
+        <span className="text-slate-500 text-xs">· Prescription Advocate</span>
+      </header>
+
+      <div className="flex flex-1 overflow-hidden">
+        {/* Chat panel */}
+        <div className="flex flex-col w-1/2 border-r border-slate-800 p-5 overflow-hidden">
+          <ChatPanel
+            messages={messages}
+            input={input}
+            isLoading={isLoading}
+            onInputChange={setInput}
+            onSend={send}
+          />
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+        {/* Right panel: agents + timeline */}
+        <div className="flex flex-col w-1/2 p-5 gap-4 overflow-hidden">
+          <div className="flex-1 overflow-hidden">
+            <AgentBoard agents={agents} />
+          </div>
+          <Timeline entries={timeline} />
         </div>
-      </main>
+      </div>
     </div>
   );
 }
